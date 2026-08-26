@@ -7,6 +7,7 @@ THEME_BASE_DIR="$HOME/.config/themes"
 TARGET_FILES=(
   "hypr/colors.lua"
   "quickshell/Colors.qml"
+  "kitty/colors.conf"
 )
 
 # 1. Get available theme names
@@ -26,6 +27,9 @@ apply_theme() {
 
   echo "Activating theme: $theme"
 
+  # --- NEW: Save the active theme for the wallpaper switcher to read ---
+  echo "$theme" >"$THEME_BASE_DIR/currentTheme.txt"
+
   # Loop through our known strict file list
   for relative_path in "${TARGET_FILES[@]}"; do
     local src_file="$theme_path/$relative_path"
@@ -44,6 +48,47 @@ apply_theme() {
     fi
   done
 
+  # --- NEW: Hyprpaper Logic ---
+  local wall_dir="$theme_path/wallpapers"
+  local state_file="$theme_path/lastWallpaper.txt"
+  local selected_wall=""
+
+  # Check if the theme has a wallpapers folder
+  if [ -d "$wall_dir" ]; then
+    # Read the last wallpaper if the state file exists and the file it points to is valid
+    if [ -f "$state_file" ] && [ -f "$(cat "$state_file")" ]; then
+      selected_wall=$(cat "$state_file")
+    else
+      # Fallback: grab the first file in the directory
+      selected_wall=$(find "$wall_dir" -type f | head -n 1)
+      echo "$selected_wall" >"$state_file"
+    fi
+
+    if [ -n "$selected_wall" ]; then
+      echo "Applying wallpaper: $selected_wall"
+
+      # Live apply via IPC
+      hyprctl hyprpaper preload "$selected_wall"
+      hyprctl hyprpaper wallpaper ",$selected_wall"
+
+      # Unload all other wallpapers from memory (optional but recommended)
+      hyprctl hyprpaper unload all
+      # (Note: unloading 'all' unloads unused ones, the active one stays)
+
+      # Persist the config so it survives reboot
+      cat <<EOF >"$HOME/.config/hypr/hyprpaper.conf"
+splash = false
+wallpaper {
+  monitor = 
+  path = $selected_wall
+  fit_mode = cover
+}
+EOF
+    fi
+  else
+    echo "Warning: No 'wallpapers' directory found in $theme_path"
+  fi
+
   # 3. Reload the system components
   reload_environment
 }
@@ -52,6 +97,11 @@ apply_theme() {
 reload_environment() {
   # --- Hyprland Borders & Window Settings ---
   hyprctl reload
+
+  # --- Kitty Terminal ---
+  if pgrep -x kitty >/dev/null; then
+    killall -SIGUSR1 kitty
+  fi
 
   # --- Quickshell Refresh ---
   if pgrep -x quickshell >/dev/null; then
@@ -63,14 +113,10 @@ reload_environment() {
 
 # --- Main Logic ---
 if [ -z "$1" ]; then
-  if command -v rofi &>/dev/null; then
-    CHOICE=$(get_themes | rofi -dmenu -p "Select Theme")
-    [ -n "$CHOICE" ] && apply_theme "$CHOICE"
-  else
-    echo "Usage: $0 <theme-name>"
-    echo "Available themes:"
-    get_themes
-  fi
+  echo "Usage: $0 <theme-name>"
+  echo "Available themes:"
+  get_themes
 else
   apply_theme "$1"
 fi
+
